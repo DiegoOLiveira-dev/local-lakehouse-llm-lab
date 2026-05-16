@@ -1,0 +1,117 @@
+services:
+
+  # --------------------------------------------------------------------------
+  # MySQL — backend de metadados do OpenMetadata
+  # --------------------------------------------------------------------------
+  om-db:
+    image: mysql:8.0
+    container_name: om-db
+    environment:
+      MYSQL_ROOT_PASSWORD: om_root_pass
+      MYSQL_DATABASE: openmetadata_db
+      MYSQL_USER: openmetadata_user
+      MYSQL_PASSWORD: openmetadata_pass
+    volumes:
+      - om-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost",
+             "-u", "openmetadata_user", "--password=openmetadata_pass"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks:
+      - openmetadata
+
+  # --------------------------------------------------------------------------
+  # Elasticsearch — índice de busca e discovery do OpenMetadata
+  # --------------------------------------------------------------------------
+  om-es:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.16.3
+    container_name: om-es
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      xpack.security.enabled: "false"
+    volumes:
+      - om-es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    networks:
+      - openmetadata
+
+  # --------------------------------------------------------------------------
+  # OpenMetadata Server
+  # UI: http://localhost:8585  →  admin / Admin@1234
+  # --------------------------------------------------------------------------
+  openmetadata:
+    image: openmetadata/server:1.4.7
+    container_name: openmetadata
+    ports:
+      - "8585:8585"   # UI / API
+      - "8586:8586"   # admin
+    environment:
+      # Banco de dados
+      DB_HOST: om-db
+      DB_PORT: 3306
+      OM_DATABASE: openmetadata_db
+      DB_USER: openmetadata_user
+      DB_USER_PASSWORD: openmetadata_pass
+      DB_DRIVER_CLASS: com.mysql.cj.jdbc.Driver
+      DB_SCHEME: mysql
+      DB_USE_SSL: "false"
+
+      # Elasticsearch
+      ELASTICSEARCH_HOST: om-es
+      ELASTICSEARCH_PORT: 9200
+      ELASTICSEARCH_SCHEME: http
+      ELASTICSEARCH_USER: ""
+      ELASTICSEARCH_PASSWORD: ""
+
+      # JWT (chaves geradas automaticamente no primeiro boot)
+      RSA_PUBLIC_KEY_FILE_PATH: "/opt/openmetadata/conf/public_key.der"
+      RSA_PRIVATE_KEY_FILE_PATH: "/opt/openmetadata/conf/private_key.der"
+      JWT_ISSUER: "open-metadata.org"
+      JWT_KEY_ID: "Gb389a-9f76-gdjs-a92j-0242bk94356"
+
+      # Servidor
+      SERVER_PORT: 8585
+      SERVER_ADMIN_PORT: 8586
+      LOG_LEVEL: INFO
+      MIGRATION_LIMIT_PARAM: 1200
+
+      # Autenticação básica (sem SSO externo)
+      AUTHENTICATION_PROVIDER: basic
+      AUTHORIZER_CLASS_NAME: org.openmetadata.service.security.DefaultAuthorizer
+      AUTHORIZER_CONTAINER_REQUEST_FILTER: org.openmetadata.service.security.JwtFilter
+      AUTHORIZER_ADMIN_PRINCIPALS: "[admin]"
+      AUTHORIZER_PRINCIPAL_DOMAIN: "open-metadata.org"
+
+      # Airflow (desativado — usaremos ingestion manual)
+      AIRFLOW_HOST: ""
+      AIRFLOW_PORT: ""
+      PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+    depends_on:
+      om-db:
+        condition: service_healthy
+      om-es:
+        condition: service_healthy
+    volumes:
+      - om-server-conf:/opt/openmetadata/conf
+    networks:
+      - openmetadata
+      - lakehouse     # acessa o Trino para crawling
+
+volumes:
+  om-db-data:
+  om-es-data:
+  om-server-conf:
+
+networks:
+  openmetadata:
+    driver: bridge
+  lakehouse:
+    external: true
+    name: ${LAKEHOUSE_NETWORK:-local-lakehouse-llm-lab_lakehouse}

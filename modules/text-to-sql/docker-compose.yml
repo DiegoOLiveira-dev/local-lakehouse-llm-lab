@@ -1,0 +1,87 @@
+services:
+
+  # --------------------------------------------------------------------------
+  # Ollama — servidor de LLMs locais
+  # API: http://localhost:11434
+  # --------------------------------------------------------------------------
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "sh", "-c", "ollama list > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+    networks:
+      - text-to-sql
+
+  # --------------------------------------------------------------------------
+  # ollama-init — baixa o modelo na primeira execução
+  # Troque OLLAMA_MODEL para um modelo maior se tiver GPU disponível.
+  #   Opções recomendadas:
+  #     llama3.2        → 2GB  (rápido, CPU ok)
+  #     llama3.1:8b     → 5GB  (melhor qualidade SQL)
+  #     qwen2.5-coder:7b → 4GB  (excelente para SQL/código)
+  #     codellama:7b    → 4GB  (bom para SQL)
+  # --------------------------------------------------------------------------
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: ollama-init
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
+    entrypoint: ["/bin/sh", "-c", "ollama pull ${OLLAMA_MODEL:-llama3.2}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - text-to-sql
+
+  # --------------------------------------------------------------------------
+  # Streamlit — chat UI com Text-to-SQL
+  # App: http://localhost:8501
+  # --------------------------------------------------------------------------
+  chat:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: lakehouse-chat
+    ports:
+      - "8501:8501"
+    environment:
+      # Ollama (local)
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
+      # Groq (API) — defina no .env para habilitar o provedor Groq na UI
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      # Trino
+      TRINO_HOST: trino
+      TRINO_PORT: 8080
+      TRINO_USER: admin
+      TRINO_CATALOG: iceberg
+      TRINO_SCHEMA: analise
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - text-to-sql
+      - lakehouse    # para alcançar o Trino
+
+volumes:
+  ollama-models:
+
+networks:
+  text-to-sql:
+    driver: bridge
+  lakehouse:
+    external: true
+    # Se o stack principal foi iniciado sem o campo `name:` na rede,
+    # o nome real é "local-lakehouse-llm-lab_lakehouse".
+    # Rode: docker network ls | grep lakehouse  para confirmar.
+    name: ${LAKEHOUSE_NETWORK:-local-lakehouse-llm-lab_lakehouse}
